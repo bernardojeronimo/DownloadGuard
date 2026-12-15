@@ -4,6 +4,14 @@ version = "0.1.0"
 edition = "2021"
 license = "MIT"
 description = "Background Windows download security scanner with local static analysis, interactive toasts, and local web dashboard"
+repository = "https://github.com/bernardojeronimo/DownloadGuard"
+readme = "README.md"
+keywords = ["security", "scanner", "malware", "windows", "antivirus"]
+categories = ["command-line-utilities", "filesystem"]
+
+[features]
+default = ["gui"]
+gui = ["dep:eframe", "dep:egui"]
 
 [lib]
 name = "download_guard"
@@ -19,8 +27,8 @@ axum = "0.8"
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4", features = ["derive"] }
 dirs = "6"
-eframe = { version = "0.31", default-features = false, features = ["default_fonts", "glow"] }
-egui = "0.31"
+eframe = { version = "0.31", optional = true, default-features = false, features = ["default_fonts", "glow"] }
+egui = { version = "0.31", optional = true }
 flate2 = "1"
 futures-util = "0.3"
 hex = "0.4"

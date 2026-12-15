@@ -1,0 +1,10 @@
+target/
+dist/
+.git/
+.github/
+*.db
+*.db-wal
+*.db-shm
+daemon.json
+.DS_Store
+Thumbs.db

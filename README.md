@@ -4,6 +4,9 @@
 
 **Privacy-First Native Windows Download & Folder Security Scanner in Rust**
 
+[![CI](https://github.com/bernardojeronimo/DownloadGuard/actions/workflows/ci.yml/badge.svg)](https://github.com/bernardojeronimo/DownloadGuard/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/bernardojeronimo/DownloadGuard?display_name=tag)](https://github.com/bernardojeronimo/DownloadGuard/releases/latest)
+[![Packages](https://img.shields.io/badge/GHCR-Container%20Package-2496ED?logo=docker&logoColor=white)](https://github.com/bernardojeronimo/DownloadGuard/pkgs/container/downloadguard)
 [![Rust](https://img.shields.io/badge/Rust-2021-orange.svg?logo=rust)](https://www.rust-lang.org/)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6.svg?logo=windows)](https://www.microsoft.com/windows)
 [![Privacy](https://img.shields.io/badge/Privacy-100%25%20Local--First-22C55E.svg)](#privacy-first-workflow)
@@ -106,8 +109,11 @@ Measured in release mode (`cargo test --release --test perf_tests -- --nocapture
 
 ### Option 1 — Portable Release (No Build Required)
 
-1. Download or extract `DownloadGuard-windows-x64.zip` (or run `target\release\download-guard.exe`).
-2. Double-click **`download-guard.exe`**.
+1. Download **`DownloadGuard-v*-windows-x64.zip`** (or the standalone `.exe`) from [GitHub Releases](https://github.com/bernardojeronimo/DownloadGuard/releases/latest) and verify its digest against `SHA256SUMS.txt`:
+   ```powershell
+   Get-FileHash .\DownloadGuard-v*-windows-x64.zip -Algorithm SHA256
+   ```
+2. Extract and double-click **`download-guard.exe`**.
    - Opens the native DownloadGuard desktop app and places the shield icon in the **Windows System Tray**.
    - Closing (`X`) or minimizing hides the app to the tray so it keeps watching in the background; click the tray icon (or relaunch `download-guard.exe`) to bring it back.
    - Enable **Start with Windows** in **Settings** (or the tray menu) to launch silently in the background (`--minimized`) every time you sign in.
@@ -134,6 +140,14 @@ Measured in release mode (`cargo test --release --test perf_tests -- --nocapture
 
 # Handle Windows Toast protocol callback (invoked automatically by toast buttons)
 .\download-guard.exe --handle-uri "downloadguard://open/1"
+```
+
+### Option 3 — Docker / GitHub Packages (Headless CLI Scanner)
+
+For CI pipelines or Linux/macOS environments, run the headless CLI image published to **GitHub Container Registry (GHCR)**:
+
+```bash
+docker run --rm -v "$PWD:/scan:ro" ghcr.io/bernardojeronimo/downloadguard:latest scan /scan --json
 ```
 
 ### Optional Integrations
@@ -173,8 +187,13 @@ cargo build --release
 ### Project Structure
 
 ```text
+├── .github/workflows/
+│   ├── ci.yml               # Windows (Desktop + CLI) & Linux (CLI) CI checks on push/PR
+│   └── release.yml          # Automated GitHub Releases (.zip, .exe, SHA256SUMS) & GHCR publish
 ├── build.rs                 # Generates & embeds multi-size .ico into Windows PE resources
 ├── Cargo.toml
+├── CHANGELOG.md             # Keep a Changelog version history
+├── Dockerfile               # Hardened multi-stage headless CLI container for GHCR
 ├── LICENSE                  # MIT License
 ├── src/
 │   ├── main.rs              # CLI, single-instance wakeup, Tokio runtime & entrypoint
@@ -193,6 +212,14 @@ cargo build --release
 ```
 
 ---
+
+## CI/CD & Releasing
+
+- **Continuous Integration ([`ci.yml`](.github/workflows/ci.yml)):** Every push or pull request to `main` runs `cargo clippy --all-targets -- -D warnings` and `cargo test --all-targets` on both Windows (default desktop + `--no-default-features` headless CLI) and Ubuntu Linux (`--no-default-features`), and uploads a Windows build artifact.
+- **Automated Releases & Packages ([`release.yml`](.github/workflows/release.yml)):**
+  1. Update `version` in `Cargo.toml` and document changes in [`CHANGELOG.md`](CHANGELOG.md).
+  2. Commit and push to `main` (or push a matching tag `git tag vX.Y.Z && git push origin vX.Y.Z`).
+  3. Whenever `Cargo.toml`'s version does not yet have a `v<version>` tag, GitHub Actions automatically builds `download-guard.exe`, packages `DownloadGuard-vX.Y.Z-windows-x64.zip`, generates `SHA256SUMS.txt`, creates the **GitHub Release**, and publishes the headless CLI container to **GitHub Packages** (`ghcr.io/bernardojeronimo/downloadguard`).
 
 ## Contributing
 

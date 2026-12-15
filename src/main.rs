@@ -3,6 +3,7 @@ use clap::{Parser, Subcommand};
 use download_guard::analyzers;
 use download_guard::analyzers::common::Verdict;
 use download_guard::config::{AppConfig, DaemonState};
+#[cfg(all(windows, feature = "gui"))]
 use download_guard::gui;
 use download_guard::integrations::clamav::run_clamav_scan;
 use download_guard::integrations::virustotal::{load_api_key, VirusTotalClient};
@@ -147,14 +148,16 @@ fn main() -> Result<()> {
         }
     }
 
+    let headless_only = cli.no_tray || !cfg!(all(windows, feature = "gui"));
+
     let exe_path = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("download-guard.exe"));
-    if !cli.no_tray {
+    if !headless_only {
         platform::ensure_integration_registered(&exe_path);
     }
 
     let (events_tx, _) = broadcast::channel::<DashboardEvent>(256);
     let (watch_cmd_tx, watch_cmd_rx) = mpsc::unbounded_channel::<PathBuf>();
-    let (gui_cmd_tx, gui_cmd_rx) = mpsc::unbounded_channel::<GuiCommand>();
+    let (gui_cmd_tx, _gui_cmd_rx) = mpsc::unbounded_channel::<GuiCommand>();
     let session_token = generate_session_token();
     let paused = Arc::new(AtomicBool::new(false));
 
@@ -164,7 +167,7 @@ fn main() -> Result<()> {
         paused: paused.clone(),
         watch_dir: Arc::new(Mutex::new(cfg.watch_dir.clone())),
         watch_cmd_tx: Some(watch_cmd_tx),
-        gui_cmd_tx: (!cli.no_tray).then_some(gui_cmd_tx),
+        gui_cmd_tx: (!headless_only).then_some(gui_cmd_tx),
         quarantine_dir: cfg.quarantine_dir.clone(),
         clamav_path: Arc::new(Mutex::new(cfg.clamav_path.clone())),
         exe_path: exe_path.clone(),
@@ -185,12 +188,12 @@ fn main() -> Result<()> {
     };
     let router = build_router(state.clone());
 
-    if cli.no_tray {
+    if headless_only {
         let dashboard_url = format!(
             "http://127.0.0.1:{}/?token={}",
             bound_port, session_token
         );
-        tracing::info!("Headless mode (--no-tray). Session URL: {}", dashboard_url);
+        tracing::info!("Headless mode. Session URL: {}", dashboard_url);
         rt.block_on(async move {
             axum::serve(listener, router)
                 .with_graceful_shutdown(async {
@@ -202,28 +205,36 @@ fn main() -> Result<()> {
         return Ok(());
     }
 
-    // Run localhost IPC / toast-callback Axum server in Tokio worker
-    let server_handle = rt.spawn(async move {
-        if let Err(e) = axum::serve(listener, router).await {
-            tracing::error!("IPC server error: {}", e);
-        }
-    });
+    #[cfg(all(windows, feature = "gui"))]
+    {
+        // Run localhost IPC / toast-callback Axum server in Tokio worker
+        let server_handle = rt.spawn(async move {
+            if let Err(e) = axum::serve(listener, router).await {
+                tracing::error!("IPC server error: {}", e);
+            }
+        });
 
-    // Main thread runs the native Rust eframe/egui desktop app + Windows tray icon
-    if cli.minimized {
-        platform::trim_working_set();
+        // Main thread runs the native Rust eframe/egui desktop app + Windows tray icon
+        if cli.minimized {
+            platform::trim_working_set();
+        }
+        let state_path = cfg.daemon_state_path();
+        gui::run_desktop_app(
+            state,
+            rt.clone(),
+            cli.minimized,
+            _gui_cmd_rx,
+            Box::new(move || {
+                let _ = std::fs::remove_file(state_path);
+                server_handle.abort();
+            }),
+        )
     }
-    let state_path = cfg.daemon_state_path();
-    gui::run_desktop_app(
-        state,
-        rt.clone(),
-        cli.minimized,
-        gui_cmd_rx,
-        Box::new(move || {
-            let _ = std::fs::remove_file(state_path);
-            server_handle.abort();
-        }),
-    )
+
+    #[cfg(not(all(windows, feature = "gui")))]
+    {
+        unreachable!("headless_only is always true when GUI feature is disabled")
+    }
 }
 
 async fn send_action_to_daemon(daemon: &DaemonState, action: UriAction) -> Result<()> {

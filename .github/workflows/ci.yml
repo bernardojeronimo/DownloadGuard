@@ -1,0 +1,80 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  windows-ci:
+    name: Windows (Desktop + CLI)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup MSVC environment (rc.exe for icon embedding)
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Clippy (default desktop + CLI)
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Clippy (headless CLI only)
+        run: cargo clippy --all-targets --no-default-features -- -D warnings
+
+      - name: Test (default desktop + CLI)
+        run: cargo test --all-targets
+
+      - name: Test (headless CLI only)
+        run: cargo test --all-targets --no-default-features
+
+      - name: Build release executable
+        run: cargo build --release
+
+      - name: Upload Windows binary artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: download-guard-windows-x64
+          path: target/release/download-guard.exe
+          retention-days: 7
+
+  linux-cli-ci:
+    name: Linux (Headless CLI)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install OpenSSL development headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config libssl-dev
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Clippy (headless CLI)
+        run: cargo clippy --all-targets --no-default-features -- -D warnings
+
+      - name: Test (headless CLI)
+        run: cargo test --all-targets --no-default-features
