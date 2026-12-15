@@ -158,9 +158,20 @@ pub fn set_autostart(enabled: bool, exe_path: &Path) -> Result<()> {
     }
 }
 
-pub fn detach_console_if_standalone() {
+pub fn attach_parent_console_if_cli() {
     #[cfg(windows)]
-    windows::detach_console_if_standalone();
+    windows::attach_parent_console_if_cli();
+}
+
+pub fn with_low_priority_io<T>(f: impl FnOnce() -> T) -> T {
+    #[cfg(windows)]
+    {
+        windows::with_low_priority_io(f)
+    }
+    #[cfg(not(windows))]
+    {
+        f()
+    }
 }
 
 pub fn trim_working_set() {

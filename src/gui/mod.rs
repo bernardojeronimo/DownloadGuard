@@ -298,6 +298,7 @@ pub struct DownloadGuardApp {
 
     pub set_watch_dir: String,
     pub set_clamav_path: String,
+    pub set_clamav_low_ram: bool,
     pub set_vt_key: String,
     pub set_vt_clear: bool,
     pub set_autostart: bool,
@@ -330,6 +331,13 @@ impl DownloadGuardApp {
             .unwrap()
             .clone()
             .unwrap_or_default();
+        let clamav_low_ram = state
+            .storage
+            .get_setting("clamav_low_ram")
+            .ok()
+            .flatten()
+            .as_deref()
+            == Some("1");
 
         Self {
             state,
@@ -355,6 +363,7 @@ impl DownloadGuardApp {
             dark_mode: true,
             set_watch_dir: watch_dir,
             set_clamav_path: clamav_path,
+            set_clamav_low_ram: clamav_low_ram,
             set_vt_key: String::new(),
             set_vt_clear: false,
             set_autostart: platform::is_autostart_enabled(),
@@ -438,6 +447,7 @@ impl DownloadGuardApp {
                     let _ = tx.send(UiAsyncEvent::StatusMessage(format!("Scan error: {}", e)));
                 }
             }
+            platform::trim_working_set();
             ctx.request_repaint();
         });
     }
@@ -486,6 +496,7 @@ impl DownloadGuardApp {
                     let _ = tx.send(UiAsyncEvent::StatusMessage(format!("ClamAV failed: {}", e)));
                 }
             }
+            platform::trim_working_set();
             ctx.request_repaint();
         });
     }
@@ -597,6 +608,56 @@ impl DownloadGuardApp {
                     let _ = tx.send(UiAsyncEvent::StatusMessage(format!("Delete failed: {}", e)));
                 }
             }
+            ctx.request_repaint();
+        });
+    }
+
+    pub fn spawn_clamav_update(&self, ctx: egui::Context) {
+        let custom = self.state.clamav_path.lock().unwrap().clone();
+        let tx = self.ui_async_tx.clone();
+        self.rt.spawn(async move {
+            let res = tokio::task::spawn_blocking(move || {
+                crate::integrations::clamav::update_clamav_definitions(custom.as_deref())
+            })
+            .await;
+            let msg = match res {
+                Ok(Ok(_)) => "ClamAV virus definitions are up to date.".to_string(),
+                Ok(Err(e)) => format!("ClamAV update error: {}", e),
+                Err(e) => format!("ClamAV update failed: {}", e),
+            };
+            let _ = tx.send(UiAsyncEvent::StatusMessage(msg));
+            ctx.request_repaint();
+        });
+    }
+
+    pub fn spawn_vt_test(&self, ctx: egui::Context) {
+        let tx = self.ui_async_tx.clone();
+        self.rt.spawn(async move {
+            let Some(key) = crate::integrations::virustotal::load_api_key() else {
+                let _ = tx.send(UiAsyncEvent::StatusMessage(
+                    "VirusTotal API key is not configured.".to_string(),
+                ));
+                ctx.request_repaint();
+                return;
+            };
+            let msg = match crate::integrations::virustotal::VirusTotalClient::new(key) {
+                Ok(client) => {
+                    // Hash-only test against the well-known EICAR test file SHA-256
+                    const EICAR_SHA256: &str =
+                        "275a021bbfb6489e54d471899f7db9d1663fc695ec2fe2a2c4538aabf651fd0f";
+                    match client.check_hash(EICAR_SHA256).await {
+                        Ok(res) => match res.status {
+                            VirusTotalStatus::Found { .. } | VirusTotalStatus::NotFound => {
+                                "VirusTotal API key is valid!".to_string()
+                            }
+                            VirusTotalStatus::Error { message } => message,
+                        },
+                        Err(e) => format!("VirusTotal check failed: {}", e),
+                    }
+                }
+                Err(e) => format!("VirusTotal client error: {}", e),
+            };
+            let _ = tx.send(UiAsyncEvent::StatusMessage(msg));
             ctx.request_repaint();
         });
     }

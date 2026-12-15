@@ -197,10 +197,11 @@ impl VirusTotalClient {
             bail!("VirusTotal API key is not configured.");
         }
 
-        let bytes = tokio::fs::read(path).await?;
-        if bytes.len() > 32 * 1024 * 1024 {
-            bail!("File exceeds standard 32 MiB VirusTotal upload limit.");
+        let meta = tokio::fs::metadata(path).await?;
+        if meta.len() > 32 * 1024 * 1024 {
+            bail!("File exceeds standard 32 MiB VirusTotal upload limit (SHA-256 hash lookup still works for any size).");
         }
+        let bytes = tokio::fs::read(path).await?;
         let file_name = path
             .file_name()
             .and_then(|n| n.to_str())

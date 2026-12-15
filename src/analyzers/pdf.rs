@@ -1,8 +1,14 @@
 use crate::analyzers::common::{is_dangerous_extension, Finding, Severity};
 use flate2::read::{DeflateDecoder, ZlibDecoder};
 use std::borrow::Cow;
-use std::io::Read;
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::Path;
 
+const PDF_DIRECT_READ_CAP: usize = 16 * 1024 * 1024;
+const PDF_STREAMING_MAX_BYTES: u64 = 512 * 1024 * 1024;
+const PDF_CHUNK_SIZE: usize = 2 * 1024 * 1024;
+const PDF_CHUNK_OVERLAP: usize = 64 * 1024;
 const MAX_PDF_READ_BYTES: usize = 50 * 1024 * 1024;
 const MAX_STREAM_BYTES: usize = 4 * 1024 * 1024;
 const MAX_TOTAL_DECOMPRESSED: usize = 16 * 1024 * 1024;
@@ -24,54 +30,173 @@ const DANGEROUS_HEX_NAMES: &[&str] = &[
     "/importdata",
 ];
 
+/// Analyzes a PDF file on disk, using overlapping chunked streaming for large PDF books.
+pub fn analyze_pdf_file(path: &Path, file_size: u64) -> Vec<Finding> {
+    if file_size <= PDF_DIRECT_READ_CAP as u64 {
+        let Ok(mut f) = File::open(path) else {
+            return Vec::new();
+        };
+        let mut bytes = Vec::with_capacity((file_size as usize).min(64 * 1024));
+        if f.by_ref().take(PDF_DIRECT_READ_CAP as u64).read_to_end(&mut bytes).is_err() {
+            return Vec::new();
+        }
+        return analyze_pdf_bytes(&bytes);
+    }
+
+    let Ok(mut f) = File::open(path) else {
+        return Vec::new();
+    };
+    let total_file_len = usize::try_from(file_size).unwrap_or(usize::MAX);
+    let mut findings = Vec::new();
+    let mut total_decompressed = 0usize;
+    let mut carry: Vec<u8> = Vec::new();
+    let mut read_buf = vec![0u8; PDF_CHUNK_SIZE];
+    let mut offset: u64 = 0;
+
+    while offset < file_size && offset < PDF_STREAMING_MAX_BYTES {
+        let to_read = (PDF_STREAMING_MAX_BYTES - offset).min(PDF_CHUNK_SIZE as u64) as usize;
+        let n = match f.read(&mut read_buf[..to_read]) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => n,
+        };
+        offset += n as u64;
+
+        let chunk_slice = if carry.is_empty() {
+            std::mem::take(&mut carry);
+            Vec::new()
+        } else {
+            let mut combined = Vec::with_capacity(carry.len() + n);
+            combined.extend_from_slice(&carry);
+            combined.extend_from_slice(&read_buf[..n]);
+            combined
+        };
+
+        let active: &[u8] = if chunk_slice.is_empty() {
+            &read_buf[..n]
+        } else {
+            &chunk_slice
+        };
+
+        inspect_pdf_slice(active, total_file_len, &mut total_decompressed, &mut findings);
+
+        let keep = active.len().min(PDF_CHUNK_OVERLAP);
+        carry.clear();
+        carry.extend_from_slice(&active[active.len() - keep..]);
+    }
+
+    if file_size > PDF_STREAMING_MAX_BYTES {
+        push_unique(
+            &mut findings,
+            Finding::new(
+                "pdf_size_capped",
+                Severity::Info,
+                "Very large PDF capped for static inspection",
+                format!(
+                    "PDF is {} bytes; streamed first {} MiB plus EOF tail.",
+                    file_size,
+                    PDF_STREAMING_MAX_BYTES / (1024 * 1024)
+                ),
+            ),
+        );
+    }
+
+    let tail_start = file_size.saturating_sub(PDF_CHUNK_OVERLAP as u64);
+    if f.seek(SeekFrom::Start(tail_start)).is_ok() {
+        let mut tail = Vec::new();
+        if f.take(PDF_CHUNK_OVERLAP as u64).read_to_end(&mut tail).is_ok() {
+            inspect_pdf_eof_tail(&tail, &mut findings);
+        }
+    }
+
+    findings
+}
+
 /// Analyzes PDF raw structure, hex-obfuscated names, bounded FlateDecode streams, and trailing EOF payloads.
 pub fn analyze_pdf_bytes(bytes: &[u8]) -> Vec<Finding> {
     let mut findings = Vec::new();
     let slice = if bytes.len() > MAX_PDF_READ_BYTES {
-        findings.push(Finding::new(
-            "pdf_size_capped",
-            Severity::Info,
-            "Large PDF truncated for static inspection",
-            format!(
-                "PDF is {} bytes; inspected first {} MiB.",
-                bytes.len(),
-                MAX_PDF_READ_BYTES / (1024 * 1024)
+        push_unique(
+            &mut findings,
+            Finding::new(
+                "pdf_size_capped",
+                Severity::Info,
+                "Large PDF truncated for static inspection",
+                format!(
+                    "PDF is {} bytes; inspected first {} MiB.",
+                    bytes.len(),
+                    MAX_PDF_READ_BYTES / (1024 * 1024)
+                ),
             ),
-        ));
+        );
         &bytes[..MAX_PDF_READ_BYTES]
     } else {
         bytes
     };
 
+    let mut total_decompressed = 0usize;
+    inspect_pdf_slice(slice, bytes.len(), &mut total_decompressed, &mut findings);
+    inspect_pdf_eof_tail(bytes, &mut findings);
+    findings
+}
+
+fn is_media_or_font_stream(dict_lower: &str) -> bool {
+    if dict_lower.contains("/objstm")
+        || dict_lower.contains("/embeddedfile")
+        || dict_lower.contains("/javascript")
+        || dict_lower.contains("/js")
+        || dict_lower.contains("/xfa")
+        || dict_lower.contains("/richmedia")
+    {
+        return false;
+    }
+
+    dict_lower.contains("/subtype /image")
+        || dict_lower.contains("/subtype/image")
+        || dict_lower.contains("/dctdecode")
+        || dict_lower.contains("/jpxdecode")
+        || dict_lower.contains("/jbig2decode")
+        || dict_lower.contains("/ccittfaxdecode")
+        || dict_lower.contains("/fontfile")
+        || dict_lower.contains("/fontfile2")
+        || dict_lower.contains("/fontfile3")
+}
+
+fn inspect_pdf_slice(
+    slice: &[u8],
+    total_file_len: usize,
+    total_decompressed: &mut usize,
+    findings: &mut Vec<Finding>,
+) {
     let raw_text = String::from_utf8_lossy(slice);
     let (decoded_raw, hex_obfuscations) = decode_pdf_hex_names(&raw_text);
     if !hex_obfuscations.is_empty() {
-        findings.push(Finding::new(
-            "pdf_hex_obfuscated_keyword",
-            Severity::High,
-            "Hex-obfuscated PDF keyword detected",
-            format!(
-                "PDF uses #XX hex escapes in suspicious names: {}",
-                hex_obfuscations.join(", ")
+        push_unique(
+            findings,
+            Finding::new(
+                "pdf_hex_obfuscated_keyword",
+                Severity::High,
+                "Hex-obfuscated PDF keyword detected",
+                format!(
+                    "PDF uses #XX hex escapes in suspicious names: {}",
+                    hex_obfuscations.join(", ")
+                ),
             ),
-        ));
+        );
     }
 
     // Inspect outer PDF tokens
-    inspect_pdf_tokens(&decoded_raw, &mut findings, "document body");
+    inspect_pdf_tokens(&decoded_raw, findings, "document body");
 
     // Check PDF encryption & digital signature ByteRange integrity
-    inspect_pdf_encryption_and_signatures(&decoded_raw, bytes.len(), &mut findings);
+    inspect_pdf_encryption_and_signatures(&decoded_raw, total_file_len, findings);
 
-    // Extract & safely decompress FlateDecode streams (e.g. /ObjStm or object streams)
-    let mut total_decompressed: usize = 0;
-
+    // Extract & safely decompress FlateDecode structural streams (skipping embedded images/fonts)
     for (dict_slice, stream_bytes) in extract_streams(slice) {
         let dict_str = String::from_utf8_lossy(dict_slice);
         let (decoded_dict, dict_hex) = decode_pdf_hex_names(&dict_str);
         if !dict_hex.is_empty() {
             push_unique(
-                &mut findings,
+                findings,
                 Finding::new(
                     "pdf_hex_obfuscated_keyword",
                     Severity::High,
@@ -87,65 +212,103 @@ pub fn analyze_pdf_bytes(bytes: &[u8]) -> Vec<Finding> {
         let dict_lower = decoded_dict.to_ascii_lowercase();
         let is_flate = dict_lower.contains("/flatedecode") || dict_lower.contains("/fl ");
 
-        if is_flate {
-            match bounded_flate_decompress(stream_bytes, MAX_STREAM_BYTES, MAX_TOTAL_DECOMPRESSED - total_decompressed) {
-                DecompressOutcome::Ok(out) => {
-                    // Check suspicious expansion ratio (> 150x for outputs > 512 KiB)
-                    if out.len() > 512 * 1024 && out.len() > stream_bytes.len().max(1).saturating_mul(150) {
-                        push_unique(
-                            &mut findings,
-                            Finding::new(
-                                "pdf_flate_bomb",
-                                Severity::High,
-                                "Abnormal FlateDecode compression ratio (decompression bomb risk)",
-                                format!(
-                                    "Stream expanded from {} bytes to {} bytes (>150x ratio).",
-                                    stream_bytes.len(),
-                                    out.len()
-                                ),
-                            ),
-                        );
-                        break;
-                    }
-                    total_decompressed += out.len();
-                    let decompressed_text = String::from_utf8_lossy(&out);
-                    let (decoded_stream, stream_hex) = decode_pdf_hex_names(&decompressed_text);
-                    if !stream_hex.is_empty() {
-                        push_unique(
-                            &mut findings,
-                            Finding::new(
-                                "pdf_hex_obfuscated_keyword",
-                                Severity::High,
-                                "Hex-obfuscated keyword inside compressed stream",
-                                format!(
-                                    "Compressed stream uses #XX hex escapes: {}",
-                                    stream_hex.join(", ")
-                                ),
-                            ),
-                        );
-                    }
-                    inspect_pdf_tokens(&decoded_stream, &mut findings, "compressed FlateDecode stream");
-                }
-                DecompressOutcome::LimitExceeded => {
+        if !is_flate || is_media_or_font_stream(&dict_lower) {
+            continue;
+        }
+
+        let remaining_budget = MAX_TOTAL_DECOMPRESSED.saturating_sub(*total_decompressed);
+        if remaining_budget == 0 {
+            push_unique(
+                findings,
+                Finding::new(
+                    "pdf_decompression_budget_reached",
+                    Severity::Info,
+                    "Large PDF decompression budget reached",
+                    format!(
+                        "Stopped decompressing additional non-media streams after reaching {} MiB inspection budget; raw PDF keywords continue to be scanned.",
+                        MAX_TOTAL_DECOMPRESSED / (1024 * 1024)
+                    ),
+                ),
+            );
+            break;
+        }
+
+        match bounded_flate_decompress(stream_bytes, MAX_STREAM_BYTES, remaining_budget) {
+            DecompressOutcome::Ok(out) => {
+                // Check suspicious expansion ratio (> 150x for outputs > 512 KiB)
+                if out.len() > 512 * 1024
+                    && out.len() > stream_bytes.len().max(1).saturating_mul(150)
+                {
                     push_unique(
-                        &mut findings,
+                        findings,
                         Finding::new(
                             "pdf_flate_bomb",
                             Severity::High,
-                            "PDF FlateDecode stream exceeded safe decompression cap",
+                            "Abnormal FlateDecode compression ratio (decompression bomb risk)",
                             format!(
-                                "Aborted decompression after hitting {} MiB safety limit (possible flate bomb).",
-                                MAX_STREAM_BYTES / (1024 * 1024)
+                                "Stream expanded from {} bytes to {} bytes (>150x ratio).",
+                                stream_bytes.len(),
+                                out.len()
                             ),
                         ),
                     );
                     break;
                 }
-                DecompressOutcome::NotCompressedOrInvalid => {}
+                *total_decompressed += out.len();
+                let decompressed_text = String::from_utf8_lossy(&out);
+                let (decoded_stream, stream_hex) = decode_pdf_hex_names(&decompressed_text);
+                if !stream_hex.is_empty() {
+                    push_unique(
+                        findings,
+                        Finding::new(
+                            "pdf_hex_obfuscated_keyword",
+                            Severity::High,
+                            "Hex-obfuscated keyword inside compressed stream",
+                            format!(
+                                "Compressed stream uses #XX hex escapes: {}",
+                                stream_hex.join(", ")
+                            ),
+                        ),
+                    );
+                }
+                inspect_pdf_tokens(&decoded_stream, findings, "compressed FlateDecode stream");
             }
+            DecompressOutcome::StreamLimitExceeded => {
+                push_unique(
+                    findings,
+                    Finding::new(
+                        "pdf_flate_bomb",
+                        Severity::High,
+                        "PDF FlateDecode stream exceeded safe decompression cap",
+                        format!(
+                            "Aborted decompression after hitting {} MiB per-stream safety limit (possible flate bomb).",
+                            MAX_STREAM_BYTES / (1024 * 1024)
+                        ),
+                    ),
+                );
+                break;
+            }
+            DecompressOutcome::TotalBudgetReached => {
+                push_unique(
+                    findings,
+                    Finding::new(
+                        "pdf_decompression_budget_reached",
+                        Severity::Info,
+                        "Large PDF decompression budget reached",
+                        format!(
+                            "Stopped decompressing additional non-media streams after reaching {} MiB inspection budget.",
+                            MAX_TOTAL_DECOMPRESSED / (1024 * 1024)
+                        ),
+                    ),
+                );
+                break;
+            }
+            DecompressOutcome::NotCompressedOrInvalid => {}
         }
     }
+}
 
+fn inspect_pdf_eof_tail(bytes: &[u8], findings: &mut Vec<Finding>) {
     // Check trailing bytes after final %%EOF
     if let Some(eof_pos) = rfind_bytes(bytes, b"%%EOF") {
         let trailing = &bytes[eof_pos + 5..];
@@ -161,35 +324,40 @@ pub fn analyze_pdf_bytes(bytes: &[u8]) -> Vec<Finding> {
                     .unwrap_or(false);
 
             if starts_exec {
-                findings.push(Finding::new(
-                    "pdf_trailing_executable_payload",
-                    Severity::Critical,
-                    "Executable or archive payload appended after %%EOF",
-                    format!(
-                        "Found {} non-whitespace bytes with executable/archive signature after final %%EOF.",
-                        trimmed.len()
+                push_unique(
+                    findings,
+                    Finding::new(
+                        "pdf_trailing_executable_payload",
+                        Severity::Critical,
+                        "Executable or archive payload appended after %%EOF",
+                        format!(
+                            "Found {} non-whitespace bytes with executable/archive signature after final %%EOF.",
+                            trimmed.len()
+                        ),
                     ),
-                ));
+                );
             } else if trimmed.len() > 64 {
-                findings.push(Finding::new(
-                    "pdf_trailing_data_after_eof",
-                    Severity::High,
-                    "Suspicious trailing payload after %%EOF",
-                    format!(
-                        "Found {} bytes of unexpected data appended after final %%EOF marker.",
-                        trimmed.len()
+                push_unique(
+                    findings,
+                    Finding::new(
+                        "pdf_trailing_data_after_eof",
+                        Severity::High,
+                        "Suspicious trailing payload after %%EOF",
+                        format!(
+                            "Found {} bytes of unexpected data appended after final %%EOF marker.",
+                            trimmed.len()
+                        ),
                     ),
-                ));
+                );
             }
         }
     }
-
-    findings
 }
 
 enum DecompressOutcome {
     Ok(Vec<u8>),
-    LimitExceeded,
+    StreamLimitExceeded,
+    TotalBudgetReached,
     NotCompressedOrInvalid,
 }
 
@@ -198,10 +366,17 @@ fn bounded_flate_decompress(
     per_stream_cap: usize,
     remaining_total_cap: usize,
 ) -> DecompressOutcome {
-    let cap = per_stream_cap.min(remaining_total_cap);
-    if cap == 0 {
-        return DecompressOutcome::LimitExceeded;
+    if remaining_total_cap == 0 {
+        return DecompressOutcome::TotalBudgetReached;
     }
+    let cap = per_stream_cap.min(remaining_total_cap);
+    let exceeded_outcome = || {
+        if cap < per_stream_cap {
+            DecompressOutcome::TotalBudgetReached
+        } else {
+            DecompressOutcome::StreamLimitExceeded
+        }
+    };
 
     // Trim leading/trailing whitespace around raw zlib stream if present
     let trimmed = trim_leading_ws(data);
@@ -209,7 +384,7 @@ fn bounded_flate_decompress(
     let mut decoder = ZlibDecoder::new(trimmed).take((cap + 1) as u64);
     if decoder.read_to_end(&mut out).is_ok() && !out.is_empty() {
         if out.len() > cap {
-            return DecompressOutcome::LimitExceeded;
+            return exceeded_outcome();
         }
         return DecompressOutcome::Ok(out);
     }
@@ -219,7 +394,7 @@ fn bounded_flate_decompress(
     let mut raw_decoder = DeflateDecoder::new(trimmed).take((cap + 1) as u64);
     if raw_decoder.read_to_end(&mut out).is_ok() && !out.is_empty() {
         if out.len() > cap {
-            return DecompressOutcome::LimitExceeded;
+            return exceeded_outcome();
         }
         return DecompressOutcome::Ok(out);
     }

@@ -3,7 +3,9 @@ use crate::gui::theme::{
     apply_minimal_theme, format_bytes, severity_color, signature_label, verdict_color, Palette,
 };
 use crate::gui::{ActiveTab, DownloadGuardApp, PendingConfirm, VerdictFilter};
-use crate::integrations::clamav::ClamAvStatus;
+use crate::integrations::clamav::{
+    find_clamav_binary, has_clamav_definitions, ClamAvStatus,
+};
 use crate::integrations::virustotal::{delete_api_key, has_api_key, save_api_key, VirusTotalStatus};
 use crate::platform;
 use crate::storage::ScanRecord;
@@ -791,15 +793,50 @@ pub fn render_settings_view(app: &mut DownloadGuardApp, ui: &mut egui::Ui, ctx: 
                 }
             }
         });
+        let custom_clam = (!app.set_clamav_path.trim().is_empty())
+            .then_some(app.set_clamav_path.trim());
+        let clam_installed = find_clamav_binary(custom_clam).is_some();
+        let clam_defs_ready = has_clamav_definitions();
+        ui.horizontal(|ui| {
+            let (clam_msg, clam_clr) = match (clam_installed, clam_defs_ready) {
+                (true, true) => ("ClamAV installed & definitions ready.", p.clean),
+                (true, false) => (
+                    "ClamAV installed — virus definitions not downloaded yet.",
+                    p.warn,
+                ),
+                (false, _) => (
+                    "Not detected (install via `winget install Cisco.ClamAV`).",
+                    p.muted,
+                ),
+            };
+            ui.label(RichText::new(clam_msg).size(12.0).color(clam_clr));
+            if clam_installed && ui.button("Update ClamAV Definitions").clicked() {
+                app.status_banner = "Updating ClamAV definitions via freshclam...".to_string();
+                app.spawn_clamav_update(ctx.clone());
+            }
+        });
+        ui.checkbox(
+            &mut app.set_clamav_low_ram,
+            "ClamAV Low-RAM mode (recent daily.cvd only: ~640 MB RAM & 2x faster)",
+        );
 
         ui.add_space(14.0);
         ui.label(RichText::new("VirusTotal API Key (Windows Credential Manager)").strong());
-        ui.add(
-            egui::TextEdit::singleline(&mut app.set_vt_key)
-                .password(true)
-                .hint_text("Leave blank to keep existing key")
-                .desired_width(420.0),
-        );
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut app.set_vt_key)
+                    .password(true)
+                    .hint_text("Leave blank to keep existing key")
+                    .desired_width(420.0),
+            );
+            if ui.button("Get Free API Key").clicked() {
+                platform::open_url_in_browser("https://www.virustotal.com/gui/join-us");
+            }
+            if app.set_vt_configured && ui.button("Test Key").clicked() {
+                app.status_banner = "Verifying VirusTotal API key (hash-only GET)...".to_string();
+                app.spawn_vt_test(ctx.clone());
+            }
+        });
         ui.label(
             RichText::new(if app.set_vt_configured {
                 "Saved in Windows Credential Manager."
@@ -841,6 +878,10 @@ pub fn render_settings_view(app: &mut DownloadGuardApp, ui: &mut egui::Ui, ctx: 
             let clam_opt = (!clam.is_empty()).then_some(clam.clone());
             *app.state.clamav_path.lock().unwrap() = clam_opt;
             let _ = app.state.storage.set_setting("clamav_path", &clam);
+            let _ = app.state.storage.set_setting(
+                "clamav_low_ram",
+                if app.set_clamav_low_ram { "1" } else { "0" },
+            );
 
             if platform::set_autostart(app.set_autostart, &app.state.exe_path).is_ok() {
                 app.sync_tray_checks();

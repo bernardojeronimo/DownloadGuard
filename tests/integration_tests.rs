@@ -361,6 +361,7 @@ async fn scan_folder_endpoint_scans_nested_directory() {
     });
 
     let resp = app
+        .clone()
         .oneshot(
             Request::builder()
                 .method("POST")
@@ -383,4 +384,28 @@ async fn scan_folder_endpoint_scans_nested_directory() {
 
     let stored = storage.list_scans(None, None, 50).unwrap();
     assert_eq!(stored.len(), 3);
+
+    // Re-scanning an unchanged folder should hit the incremental cache (zero duplicate DB rows)
+    let resp2 = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/scan-folder")
+                .header("Authorization", "Bearer folder-token")
+                .header("Content-Type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp2.status(), StatusCode::OK);
+    let summary2: serde_json::Value = serde_json::from_slice(
+        &resp2.into_body().collect().await.unwrap().to_bytes(),
+    )
+    .unwrap();
+    assert_eq!(summary2["scanned"], 3);
+    assert_eq!(summary2["clean"], 1);
+    assert_eq!(summary2["suspicious"], 1);
+    assert_eq!(summary2["malicious"], 1);
+    assert_eq!(storage.list_scans(None, None, 50).unwrap().len(), 3);
 }

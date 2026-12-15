@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-15
+
+### Added
+- **Large-PDF Chunked Streaming:** PDFs larger than 16 MiB (up to 512 MiB) are streamed in overlapping 2 MiB chunks plus the final 64 KiB `%%EOF` tail while keeping RAM flat.
+- **Two-Pass Priority OOXML Analysis:** Large `.docx`, `.pptx`, and `.xlsx` files inspect all high-risk entries (`vbaProject.bin`, `vbaData.xml`, `xl/macrosheets/`, `/activeX/`, `/embeddings/`, and `*.rels`) before applying the 24 MiB content XML budget.
+- **ClamAV Local DB Management & Low-RAM Mode:** Automatic standalone signature DB directory (`%LOCALAPPDATA%\DownloadGuard\clamav-db`), **Update ClamAV Definitions** button, and **ClamAV Low-RAM mode** (`daily.cvd` only: ~640 MB RAM & ~2x faster) in Settings.
+- **VirusTotal Key UX:** Added **Get Free API Key** and **Test Key** (hash-only) buttons in Settings.
+- **Incremental Folder Scan Cache:** Added SQLite `idx_scans_file_path` and `find_unchanged_scan()` to skip re-reading/re-hashing unchanged files during recursive folder scans.
+- **Windows Background CPU & I/O Priority:** Added RAII `with_low_priority_io` (`THREAD_MODE_BACKGROUND_BEGIN`) for folder scans.
+
+### Changed
+- **Low-CPU Folder Scanning:** Recursive folder scans now run sequentially in a single background-priority worker with adaptive pacing (`15 ms` pause on files > 4 MiB) and post-scan working-set trimming (`trim_working_set()`).
+- **ClamAV Execution:** Standalone `clamscan.exe` is preferred over `clamdscan.exe`, serialized via `CLAMAV_SCAN_LOCK`, and launched with low-memory/large-book flags (`--phishing-sigs=no`, `--scan-mail=no`, `--disable-cache`, `--force-to-disk=yes`, `--pcre-max-filesize=16M`, `--max-filesize=200M`, `--max-scansize=100M`, `--max-scantime=30000`).
+- **VirusTotal Upload Pre-Check:** `upload_file` checks the 32 MiB limit via file metadata before reading the file into memory.
+
+### Fixed
+- **Windows Launch Error `0x800700e8`:** Switched GUI builds to `#![windows_subsystem = "windows"]` with `AttachConsole(ATTACH_PARENT_PROCESS)` for CLI flags so launching `download-guard.exe` never fails with ConPTY error `0x800700e8`.
+- **Large PDF False Positives:** Skipped decompression of image and font streams (`/Subtype /Image`, `/FontFile*`, image codecs) and separated document-wide decompression budget notices (`Info`) from true single-stream flate bombs (`High`).
+
 ## [0.1.0] - 2026-12-15
 
 ### Added

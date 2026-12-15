@@ -15,12 +15,11 @@ use common::{
 };
 use scoring::{build_summary, calculate_score};
 use std::fs::File;
-use std::io::{BufReader, Read, Seek, SeekFrom};
+use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
 use zip::ZipArchive;
 
 const SNIFF_BYTES: usize = 4096;
-const MAX_PDF_READ_BYTES: usize = 16 * 1024 * 1024;
 const MAX_GZIP_READ_BYTES: usize = 16 * 1024 * 1024;
 const MAX_EXEC_OLE_READ_BYTES: usize = 4 * 1024 * 1024;
 const MAX_TEXT_RAR_READ_BYTES: usize = 2 * 1024 * 1024;
@@ -92,17 +91,7 @@ pub fn analyze_file(path: &Path) -> Result<AnalysisReport> {
 
     let detected_type = match magic {
         MagicKind::Pdf => {
-            let mut pdf_bytes = read_prefix(path, MAX_PDF_READ_BYTES)?;
-            if file_size > MAX_PDF_READ_BYTES as u64 {
-                // Append final 64 KiB tail if large PDF so trailing %%EOF payload checks still work
-                if let Ok(mut f) = File::open(path) {
-                    let tail_start = file_size.saturating_sub(64 * 1024);
-                    if f.seek(SeekFrom::Start(tail_start)).is_ok() {
-                        let _ = f.read_to_end(&mut pdf_bytes);
-                    }
-                }
-            }
-            findings.extend(pdf::analyze_pdf_bytes(&pdf_bytes));
+            findings.extend(pdf::analyze_pdf_file(path, file_size));
             "PDF Document".to_string()
         }
         MagicKind::Zip => {
@@ -189,8 +178,7 @@ pub fn analyze_file(path: &Path) -> Result<AnalysisReport> {
                 "Windows Shortcut (.lnk)".to_string()
             }
             "pdf" => {
-                let pdf_bytes = read_prefix(path, MAX_PDF_READ_BYTES)?;
-                findings.extend(pdf::analyze_pdf_bytes(&pdf_bytes));
+                findings.extend(pdf::analyze_pdf_file(path, file_size));
                 "PDF (malformed header)".to_string()
             }
             _ => {

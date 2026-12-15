@@ -90,6 +90,7 @@ impl Storage {
             );
             CREATE INDEX IF NOT EXISTS idx_scans_sha256 ON scans(sha256);
             CREATE INDEX IF NOT EXISTS idx_scans_scanned_at ON scans(scanned_at);
+            CREATE INDEX IF NOT EXISTS idx_scans_file_path ON scans(file_path, id DESC);
             CREATE TABLE IF NOT EXISTS settings (
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL
@@ -143,6 +144,38 @@ impl Storage {
         )?;
         let rec = stmt.query_row(params![id], row_to_record).optional()?;
         Ok(rec)
+    }
+
+    /// Returns the cached verdict when `file_path` has already been scanned at the exact same
+    /// `file_size` and its previous `scanned_at` timestamp is at or after `modified_utc`.
+    pub fn find_unchanged_scan(
+        &self,
+        file_path: &str,
+        file_size: u64,
+        modified_utc: DateTime<Utc>,
+    ) -> Result<Option<Verdict>> {
+        let conn = self.conn.lock().expect("storage mutex poisoned");
+        let mut stmt = conn.prepare(
+            "SELECT verdict, scanned_at FROM scans
+             WHERE deleted = 0 AND file_path = ?1 AND file_size = ?2
+             ORDER BY id DESC LIMIT 1",
+        )?;
+        let row: Option<(String, String)> = stmt
+            .query_row(params![file_path, file_size as i64], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .optional()?;
+        let Some((verdict_str, scanned_at_str)) = row else {
+            return Ok(None);
+        };
+        let Ok(scanned_at) = DateTime::parse_from_rfc3339(&scanned_at_str) else {
+            return Ok(None);
+        };
+        if scanned_at.with_timezone(&Utc) >= modified_utc {
+            Ok(Some(Verdict::from_str_lossy(&verdict_str)))
+        } else {
+            Ok(None)
+        }
     }
 
     pub fn list_scans(

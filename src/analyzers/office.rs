@@ -60,7 +60,10 @@ fn analyze_ooxml_reader<R: Read + Seek>(reader: R) -> Vec<Finding> {
     };
 
     let mut total_read = 0usize;
+    let mut xml_indices: Vec<usize> = Vec::new();
 
+    // Pass 1: High-risk structural, macro, relationship, ActiveX, and embedded payload entries
+    // (always inspected regardless of total document size or XML volume).
     for i in 0..archive.len() {
         let mut entry = match archive.by_index(i) {
             Ok(e) => e,
@@ -72,7 +75,6 @@ fn analyze_ooxml_reader<R: Read + Seek>(reader: R) -> Vec<Finding> {
         // 1. VBA macro binary or data
         if lower_name.ends_with("vbaproject.bin") || lower_name.ends_with("vbadata.xml") {
             let buf = read_entry_capped(&mut entry, MAX_XML_ENTRY_BYTES);
-            total_read += buf.len();
             let text_lower = String::from_utf8_lossy(&buf).to_ascii_lowercase();
             let matched: Vec<&str> = VBA_AUTOEXEC_INDICATORS
                 .iter()
@@ -133,20 +135,15 @@ fn analyze_ooxml_reader<R: Read + Seek>(reader: R) -> Vec<Finding> {
             ));
         }
 
-        if total_read >= MAX_TOTAL_OFFICE_READ {
-            continue;
-        }
-
-        // 4. Relationships (.rels) — check TargetMode="External"
+        // 4. Relationships (.rels) — always inspect TargetMode="External"
         if lower_name.ends_with(".rels") {
             let buf = read_entry_capped(&mut entry, MAX_XML_ENTRY_BYTES);
-            total_read += buf.len();
             let content = String::from_utf8_lossy(&buf);
             check_rels_xml(&name, &content, &mut findings);
             continue;
         }
 
-        // 5. XML worksheets / documents / slides / sharedStrings for DDE & formula execution
+        // Queue content XML for bounded Pass 2
         if lower_name.ends_with(".xml")
             && (lower_name.contains("worksheets/")
                 || lower_name.contains("sharedstrings.xml")
@@ -154,11 +151,35 @@ fn analyze_ooxml_reader<R: Read + Seek>(reader: R) -> Vec<Finding> {
                 || lower_name.contains("slides/")
                 || lower_name.contains("charts/"))
         {
-            let buf = read_entry_capped(&mut entry, MAX_XML_ENTRY_BYTES);
-            total_read += buf.len();
-            let content = String::from_utf8_lossy(&buf);
-            check_office_xml_payloads(&name, &content, &mut findings);
+            xml_indices.push(i);
         }
+    }
+
+    // Pass 2: Content XML worksheets / documents / slides / sharedStrings (bounded by MAX_TOTAL_OFFICE_READ)
+    for idx in xml_indices {
+        if total_read >= MAX_TOTAL_OFFICE_READ {
+            push_unique(
+                &mut findings,
+                Finding::new(
+                    "office_xml_budget_reached",
+                    Severity::Info,
+                    "Large Office document XML inspection budget reached",
+                    format!(
+                        "Inspected up to {} MiB of Office XML content; all macros, relationships, ActiveX, and embedded objects were fully checked.",
+                        MAX_TOTAL_OFFICE_READ / (1024 * 1024)
+                    ),
+                ),
+            );
+            break;
+        }
+        let Ok(mut entry) = archive.by_index(idx) else {
+            continue;
+        };
+        let name = entry.name().replace('\\', "/");
+        let buf = read_entry_capped(&mut entry, MAX_XML_ENTRY_BYTES);
+        total_read += buf.len();
+        let content = String::from_utf8_lossy(&buf);
+        check_office_xml_payloads(&name, &content, &mut findings);
     }
 
     findings

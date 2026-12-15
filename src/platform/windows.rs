@@ -17,8 +17,12 @@ use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, IPersistFile,
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
 };
-use windows::Win32::System::Console::{FreeConsole, GetConsoleProcessList};
-use windows::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetSize};
+use windows::Win32::System::Console::{AttachConsole, ATTACH_PARENT_PROCESS};
+use windows::Win32::System::Threading::{
+    GetCurrentProcess, GetCurrentThread, SetProcessWorkingSetSize, SetThreadPriority,
+    THREAD_MODE_BACKGROUND_BEGIN, THREAD_MODE_BACKGROUND_END, THREAD_PRIORITY_BELOW_NORMAL,
+    THREAD_PRIORITY_NORMAL,
+};
 use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, PROPERTYKEY};
 use windows::Win32::UI::Shell::{
     FileOpenDialog, IFileOpenDialog, ILCreateFromPathW, ILFree, IShellLinkW,
@@ -37,16 +41,55 @@ pub const APP_USER_MODEL_ID: &str = "DownloadGuard.App";
 const RUN_KEY_PATH: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const RUN_VALUE_NAME: &str = "DownloadGuard";
 
-/// Detaches the console window only when launched standalone (double-click / autostart).
-/// Keeps stdout/stderr intact when run from an interactive terminal (`scan`, `--no-tray`).
-pub fn detach_console_if_standalone() {
-    let mut pids = [0u32; 4];
-    let count = unsafe { GetConsoleProcessList(&mut pids) };
-    if count == 1 {
+/// Attaches to the parent terminal console only for interactive CLI invocations (`scan`, `--help`,
+/// `--version`, `--no-tray`) so GUI double-clicks never spawn a terminal window or ConPTY error.
+pub fn attach_parent_console_if_cli() {
+    let needs_console = std::env::args().skip(1).any(|arg| {
+        matches!(
+            arg.as_str(),
+            "scan" | "--help" | "-h" | "--version" | "-V" | "--no-tray"
+        )
+    });
+    if needs_console {
         unsafe {
-            let _ = FreeConsole();
+            let _ = AttachConsole(ATTACH_PARENT_PROCESS);
         }
     }
+}
+
+/// Runs a blocking scan closure at Windows background CPU and I/O priority (`THREAD_MODE_BACKGROUND_BEGIN`),
+/// restoring the thread's normal priority cleanly when finished or panicked.
+pub fn with_low_priority_io<T>(f: impl FnOnce() -> T) -> T {
+    struct LowPriorityGuard {
+        used_background_mode: bool,
+    }
+    impl Drop for LowPriorityGuard {
+        fn drop(&mut self) {
+            unsafe {
+                let thread = GetCurrentThread();
+                let restore = if self.used_background_mode {
+                    THREAD_MODE_BACKGROUND_END
+                } else {
+                    THREAD_PRIORITY_NORMAL
+                };
+                let _ = SetThreadPriority(thread, restore);
+            }
+        }
+    }
+
+    let used_background_mode = unsafe {
+        let thread = GetCurrentThread();
+        if SetThreadPriority(thread, THREAD_MODE_BACKGROUND_BEGIN).is_ok() {
+            true
+        } else {
+            let _ = SetThreadPriority(thread, THREAD_PRIORITY_BELOW_NORMAL);
+            false
+        }
+    };
+    let _guard = LowPriorityGuard {
+        used_background_mode,
+    };
+    f()
 }
 
 /// Asks Windows to trim unused working-set pages when idle/minimized to keep RAM low.

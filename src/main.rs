@@ -1,3 +1,5 @@
+#![cfg_attr(all(windows, feature = "gui"), windows_subsystem = "windows")]
+
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use download_guard::analyzers;
@@ -79,6 +81,7 @@ fn generate_session_token() -> String {
 }
 
 fn main() -> Result<()> {
+    platform::attach_parent_console_if_cli();
     let cli = Cli::parse();
 
     let rt = Arc::new(
@@ -103,11 +106,6 @@ fn main() -> Result<()> {
     }) = cli.command
     {
         return rt.block_on(run_cli_scan(&target, !no_recursive, json, clamav, vt_hash));
-    }
-
-    // Background daemon / native desktop GUI mode
-    if !cli.no_tray {
-        platform::detach_console_if_standalone();
     }
 
     tracing_subscriber::fmt()

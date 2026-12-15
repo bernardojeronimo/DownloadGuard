@@ -1,6 +1,6 @@
 use crate::analyzers;
 use crate::analyzers::common::hash_file;
-use crate::integrations::clamav::{run_clamav_scan, ClamAvStatus};
+use crate::integrations::clamav::{run_clamav_scan_with_options, ClamAvStatus};
 use crate::integrations::virustotal::{
     delete_api_key, has_api_key, load_api_key, save_api_key, VirusTotalClient, VirusTotalStatus,
     VirusTotalUploadResult,
@@ -411,7 +411,7 @@ pub async fn execute_scan_folder(
     recursive: bool,
 ) -> anyhow::Result<FolderScanSummary> {
     use crate::analyzers::common::Verdict;
-    use futures_util::stream::{self, StreamExt as FutStreamExt};
+    use chrono::{DateTime, Utc};
 
     if !dir.is_dir() {
         anyhow::bail!("Target folder '{}' does not exist", dir.display());
@@ -428,33 +428,60 @@ pub async fn execute_scan_folder(
     let mut malicious = 0usize;
     let mut scanned = 0usize;
 
-    let reports: Vec<_> = FutStreamExt::collect(
-        stream::iter(files.into_iter().map(|file_path| async move {
-            tokio::task::spawn_blocking(move || analyzers::analyze_file(&file_path))
-                .await
-                .ok()
-                .and_then(Result::ok)
-        }))
-        .buffer_unordered(2),
-    )
-    .await;
-
-    platform::trim_working_set();
-
-    for report in reports.into_iter().flatten() {
-        match state.storage.insert_scan(&report) {
-            Ok(rec) => {
-                scanned += 1;
-                match rec.verdict {
-                    Verdict::Clean => clean += 1,
-                    Verdict::Suspicious => suspicious += 1,
-                    Verdict::Malicious => malicious += 1,
+    // Sequential 1-worker low-priority scan with incremental cache & gentle pacing
+    // so recursive Downloads scans do not spike CPU or saturate disk I/O.
+    for file_path in files {
+        let meta = std::fs::metadata(&file_path).ok();
+        let file_size = meta.as_ref().map(|m| m.len()).unwrap_or(0);
+        if let Some(m) = meta.as_ref() {
+            if let Ok(mtime) = m.modified() {
+                let modified_utc: DateTime<Utc> = mtime.into();
+                let path_str = file_path.to_string_lossy();
+                if let Ok(Some(cached_verdict)) =
+                    state
+                        .storage
+                        .find_unchanged_scan(&path_str, file_size, modified_utc)
+                {
+                    scanned += 1;
+                    match cached_verdict {
+                        Verdict::Clean => clean += 1,
+                        Verdict::Suspicious => suspicious += 1,
+                        Verdict::Malicious => malicious += 1,
+                    }
+                    continue;
                 }
-                state.emit(DashboardEvent::ScanCompleted(rec));
             }
-            Err(e) => tracing::warn!("Failed to store folder scan item: {}", e),
+        }
+
+        let scan_target = file_path;
+        let report_res = tokio::task::spawn_blocking(move || {
+            platform::with_low_priority_io(|| analyzers::analyze_file(&scan_target))
+        })
+        .await;
+
+        if let Ok(Ok(report)) = report_res {
+            match state.storage.insert_scan(&report) {
+                Ok(rec) => {
+                    scanned += 1;
+                    match rec.verdict {
+                        Verdict::Clean => clean += 1,
+                        Verdict::Suspicious => suspicious += 1,
+                        Verdict::Malicious => malicious += 1,
+                    }
+                    state.emit(DashboardEvent::ScanCompleted(rec));
+                }
+                Err(e) => tracing::warn!("Failed to store folder scan item: {}", e),
+            }
+        }
+
+        if file_size > 4 * 1024 * 1024 {
+            tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+        } else {
+            tokio::task::yield_now().await;
         }
     }
+
+    platform::trim_working_set();
 
     Ok(FolderScanSummary {
         folder: dir.to_string_lossy().to_string(),
@@ -768,8 +795,15 @@ pub async fn execute_clamav_for_scan(state: &AppState, id: i64) -> anyhow::Resul
     let target = effective_existing_path(&rec)
         .ok_or_else(|| anyhow::anyhow!("File no longer exists on disk"))?;
     let custom_path = state.clamav_path.lock().unwrap().clone();
+    let low_ram = state
+        .storage
+        .get_setting("clamav_low_ram")
+        .ok()
+        .flatten()
+        .as_deref()
+        == Some("1");
     let res = tokio::task::spawn_blocking(move || {
-        run_clamav_scan(&target, custom_path.as_deref())
+        run_clamav_scan_with_options(&target, custom_path.as_deref(), low_ram)
     })
     .await?;
     state.storage.update_clamav_result(id, &res)?;
