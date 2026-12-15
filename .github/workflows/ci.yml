@@ -19,7 +19,7 @@ jobs:
     name: Windows (Desktop + CLI)
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       - name: Setup MSVC environment (rc.exe for icon embedding)
         uses: ilammy/msvc-dev-cmd@v1
@@ -58,7 +58,7 @@ jobs:
     name: Linux (Headless CLI)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       - name: Install OpenSSL development headers
         run: |
