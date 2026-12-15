@@ -1,0 +1,1079 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>DownloadGuard — Local Download Security Scanner</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg-light: #f8fafc;
+      --bg-dark: #0b1120;
+      --surface-light: #ffffff;
+      --surface-dark: #111a2e;
+      --surface-alt-light: #f1f5f9;
+      --surface-alt-dark: #18233d;
+      --border-light: #cbd5e1;
+      --border-dark: #283554;
+      --text-light: #0f172a;
+      --text-dark: #e2e8f0;
+      --muted-light: #475569;
+      --muted-dark: #94a3b8;
+      --brand-light: #0f766e;
+      --brand-dark: #2dd4bf;
+      --brand-fg-light: #ffffff;
+      --brand-fg-dark: #042f2e;
+      --clean-light: #15803d;
+      --clean-dark: #4ade80;
+      --warn-light: #b45309;
+      --warn-dark: #fbbf24;
+      --danger-light: #b91c1c;
+      --danger-dark: #f87171;
+
+      --bg: var(--bg-light);
+      --surface: var(--surface-light);
+      --surface-alt: var(--surface-alt-light);
+      --border: var(--border-light);
+      --text: var(--text-light);
+      --muted: var(--muted-light);
+      --brand: var(--brand-light);
+      --brand-fg: var(--brand-fg-light);
+      --clean: var(--clean-light);
+      --warn: var(--warn-light);
+      --danger: var(--danger-light);
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: var(--bg-dark);
+        --surface: var(--surface-dark);
+        --surface-alt: var(--surface-alt-dark);
+        --border: var(--border-dark);
+        --text: var(--text-dark);
+        --muted: var(--muted-dark);
+        --brand: var(--brand-dark);
+        --brand-fg: var(--brand-fg-dark);
+        --clean: var(--clean-dark);
+        --warn: var(--warn-dark);
+        --danger: var(--danger-dark);
+      }
+    }
+
+    @supports (color: light-dark(white, black)) {
+      :root {
+        --bg: light-dark(var(--bg-light), var(--bg-dark));
+        --surface: light-dark(var(--surface-light), var(--surface-dark));
+        --surface-alt: light-dark(var(--surface-alt-light), var(--surface-alt-dark));
+        --border: light-dark(var(--border-light), var(--border-dark));
+        --text: light-dark(var(--text-light), var(--text-dark));
+        --muted: light-dark(var(--muted-light), var(--muted-dark));
+        --brand: light-dark(var(--brand-light), var(--brand-dark));
+        --brand-fg: light-dark(var(--brand-fg-light), var(--brand-fg-dark));
+        --clean: light-dark(var(--clean-light), var(--clean-dark));
+        --warn: light-dark(var(--warn-light), var(--warn-dark));
+        --danger: light-dark(var(--danger-light), var(--danger-dark));
+      }
+    }
+
+    html {
+      accent-color: var(--brand);
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+    }
+
+    header {
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      padding: 0.9rem 1.5rem;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 1rem;
+    }
+
+    .brand-title {
+      display: flex;
+      align-items: center;
+      gap: 0.65rem;
+    }
+
+    .brand-title h1 {
+      margin: 0;
+      font-size: 1.2rem;
+      letter-spacing: -0.01em;
+    }
+
+    .privacy-pill {
+      font-size: 0.78rem;
+      padding: 0.2rem 0.6rem;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--surface-alt);
+      color: var(--muted);
+    }
+
+    .toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+      align-items: center;
+    }
+
+    main {
+      max-width: 1360px;
+      margin: 0 auto;
+      padding: 1.25rem 1.5rem 2.5rem;
+      display: grid;
+      gap: 1.25rem;
+    }
+
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+      gap: 0.85rem;
+    }
+
+    .kpi-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 0.85rem 1rem;
+    }
+
+    .kpi-label {
+      font-size: 0.78rem;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+
+    .kpi-value {
+      font-size: 1.6rem;
+      font-weight: 700;
+      margin-top: 0.2rem;
+    }
+
+    .controls-bar {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 0.85rem 1rem;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.75rem;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .filter-group, .manual-scan-group {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+      align-items: center;
+    }
+
+    input[type="text"], input[type="search"], input[type="password"], select {
+      background: var(--surface-alt);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 0.45rem 0.65rem;
+      font: inherit;
+      font-size: 0.9rem;
+    }
+
+    button, a.btn-link {
+      font: inherit;
+      font-size: 0.88rem;
+      font-weight: 600;
+      padding: 0.45rem 0.85rem;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--surface-alt);
+      color: var(--text);
+      cursor: pointer;
+      text-decoration: none;
+      display: inline-flex;
+      align-items: center;
+      gap: 0.35rem;
+    }
+
+    button.primary {
+      background: var(--brand);
+      color: var(--brand-fg);
+      border-color: transparent;
+    }
+
+    button.danger {
+      background: var(--danger);
+      color: #fff;
+      border-color: transparent;
+    }
+
+    button:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+    }
+
+    .workspace-split {
+      display: grid;
+      grid-template-columns: minmax(0, 1.4fr) minmax(320px, 1fr);
+      gap: 1.25rem;
+      align-items: start;
+    }
+
+    @media (max-width: 980px) {
+      .workspace-split {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    .panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      overflow: hidden;
+    }
+
+    .table-wrapper {
+      overflow: auto;
+      max-inline-size: 100%;
+      max-block-size: min(620px, 72vh);
+      container-type: inline-size;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: separate;
+      border-spacing: 0;
+      font-size: 0.9rem;
+    }
+
+    caption {
+      text-align: left;
+      padding: 0.85rem 1rem;
+      font-weight: 700;
+      border-bottom: 1px solid var(--border);
+    }
+
+    thead {
+      position: sticky;
+      inset-block-start: 0;
+      z-index: 1;
+      background: var(--surface-alt);
+    }
+
+    th, td {
+      text-align: left;
+      padding: 0.65rem 0.85rem;
+      border-bottom: 1px solid var(--border);
+      vertical-align: middle;
+    }
+
+    tbody tr {
+      cursor: pointer;
+    }
+
+    tbody tr:hover, tbody tr.selected {
+      background: var(--surface-alt);
+    }
+
+    tbody th {
+      font-weight: 600;
+      max-width: 240px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    @container (width < 580px) {
+      table, thead, tbody, tr, th, td {
+        display: block;
+      }
+      thead {
+        display: none;
+      }
+      tbody tr {
+        margin: 0.75rem;
+        border: 1px solid var(--border);
+        border-radius: 8px;
+      }
+      tbody th {
+        max-width: none;
+        background: var(--surface-alt);
+        border-radius: 8px 8px 0 0;
+      }
+      td::before {
+        font-weight: 600;
+        color: var(--muted);
+        margin-right: 0.4rem;
+      }
+      td:nth-child(2)::before { content: "Type: "; }
+      td:nth-child(3)::before { content: "Verdict: "; }
+      td:nth-child(4)::before { content: "Score: "; }
+      td:nth-child(5)::before { content: "Scanned: "; }
+    }
+
+    .badge {
+      display: inline-block;
+      padding: 0.15rem 0.55rem;
+      border-radius: 999px;
+      font-size: 0.78rem;
+      font-weight: 700;
+      border: 1px solid currentColor;
+    }
+    .badge-Clean { color: var(--clean); }
+    .badge-Suspicious { color: var(--warn); }
+    .badge-Malicious { color: var(--danger); }
+
+    .detail-panel {
+      padding: 1rem 1.15rem;
+      display: grid;
+      gap: 0.9rem;
+    }
+
+    .detail-panel h2 {
+      margin: 0;
+      font-size: 1.05rem;
+      word-break: break-all;
+    }
+
+    .meta-dl {
+      display: grid;
+      grid-template-columns: auto 1fr;
+      gap: 0.35rem 0.75rem;
+      margin: 0;
+      font-size: 0.85rem;
+    }
+
+    .meta-dl dt {
+      color: var(--muted);
+      font-weight: 600;
+    }
+
+    .meta-dl dd {
+      margin: 0;
+      word-break: break-all;
+      font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+      font-size: 0.82rem;
+    }
+
+    .action-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+    }
+
+    .section-box {
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 0.75rem;
+      background: var(--surface-alt);
+      display: grid;
+      gap: 0.5rem;
+    }
+
+    .section-box h3 {
+      margin: 0;
+      font-size: 0.88rem;
+    }
+
+    .finding-item {
+      border-left: 3px solid var(--border);
+      padding: 0.4rem 0.65rem;
+      background: var(--surface);
+      border-radius: 0 6px 6px 0;
+      font-size: 0.86rem;
+    }
+    .finding-Critical, .finding-High { border-left-color: var(--danger); }
+    .finding-Medium { border-left-color: var(--warn); }
+    .finding-Low, .finding-Info { border-left-color: var(--brand); }
+
+    .muted { color: var(--muted); font-size: 0.85rem; }
+
+    /* Native modal dialog rules per Modern Web Guidance */
+    dialog {
+      background: var(--surface);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      max-width: min(520px, 92vw);
+      width: 100%;
+      padding: 1.25rem;
+      box-shadow: 0 20px 45px rgba(0, 0, 0, 0.35);
+    }
+
+    dialog:modal {
+      overscroll-behavior: contain;
+    }
+
+    dialog::backdrop {
+      background: rgba(2, 6, 23, 0.65);
+      overflow: hidden;
+      overscroll-behavior: contain;
+    }
+
+    dialog h1 {
+      margin: 0 0 0.6rem;
+      font-size: 1.15rem;
+    }
+
+    .dialog-form {
+      display: grid;
+      gap: 0.75rem;
+    }
+
+    .field-label {
+      display: grid;
+      gap: 0.25rem;
+      font-size: 0.88rem;
+      font-weight: 600;
+    }
+
+    .dialog-actions {
+      display: flex;
+      justify-content: flex-end;
+      gap: 0.5rem;
+      margin-top: 0.5rem;
+    }
+
+    .status-toast {
+      position: fixed;
+      bottom: 1rem;
+      right: 1rem;
+      background: var(--surface);
+      border: 1px solid var(--brand);
+      border-radius: 8px;
+      padding: 0.65rem 1rem;
+      font-size: 0.88rem;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25);
+      display: none;
+      z-index: 20;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand-title">
+      <h1>DownloadGuard</h1>
+      <span class="privacy-pill">Local-First • Zero Auto-Upload</span>
+    </div>
+    <div class="toolbar">
+      <button type="button" id="btn-pause">Pause Watcher</button>
+      <button type="button" id="btn-open-settings">Settings</button>
+    </div>
+  </header>
+
+  <main>
+    <section class="kpi-grid" aria-label="Scan summary">
+      <div class="kpi-card">
+        <div class="kpi-label">Total Scanned</div>
+        <div class="kpi-value" id="kpi-total">0</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Clean</div>
+        <div class="kpi-value" id="kpi-clean" style="color: var(--clean)">0</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Suspicious</div>
+        <div class="kpi-value" id="kpi-suspicious" style="color: var(--warn)">0</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Malicious</div>
+        <div class="kpi-value" id="kpi-malicious" style="color: var(--danger)">0</div>
+      </div>
+    </section>
+
+    <section class="controls-bar" aria-label="Filters and manual scan">
+      <div class="filter-group">
+        <label for="filter-verdict" class="muted">Verdict:</label>
+        <select id="filter-verdict">
+          <option value="all">All</option>
+          <option value="Malicious">Malicious</option>
+          <option value="Suspicious">Suspicious</option>
+          <option value="Clean">Clean</option>
+        </select>
+        <input type="search" id="filter-search" placeholder="Search filename or SHA-256..." aria-label="Search scans">
+      </div>
+      <div class="manual-scan-group" style="gap:0.75rem;">
+        <form class="manual-scan-group" id="manual-scan-form">
+          <input type="text" id="manual-file-path" placeholder="C:\path\to\file.pdf" aria-label="Local file path to scan" size="26">
+          <button type="submit" class="primary">Scan File</button>
+        </form>
+        <form class="manual-scan-group" id="folder-scan-form">
+          <input type="text" id="folder-scan-path" placeholder="C:\path\to\folder" aria-label="Folder path to scan" size="26">
+          <button type="button" id="btn-browse-scan-folder">Browse Folder...</button>
+          <label style="display:inline-flex;align-items:center;gap:0.3rem;font-size:0.85rem;">
+            <input type="checkbox" id="folder-scan-recursive" checked> Subfolders
+          </label>
+          <button type="submit" class="primary">Scan Folder</button>
+        </form>
+      </div>
+    </section>
+
+    <div class="workspace-split">
+      <section class="panel">
+        <div tabindex="0" role="region" aria-labelledby="scans-caption" class="table-wrapper">
+          <table>
+            <caption id="scans-caption">Recent Download Scans</caption>
+            <thead>
+              <tr>
+                <th>File</th>
+                <th>Type</th>
+                <th>Verdict</th>
+                <th>Score</th>
+                <th>Scanned</th>
+              </tr>
+            </thead>
+            <tbody id="scans-tbody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <aside class="panel detail-panel" id="detail-panel" aria-label="Selected file report">
+        <p class="muted">Select a scanned file from the table to inspect hashes, signatures, findings, or run opt-in ClamAV / hash-only third-party checks.</p>
+      </aside>
+    </div>
+  </main>
+
+  <dialog id="dialog-settings" aria-labelledby="settings-title">
+    <h1 id="settings-title">DownloadGuard Settings</h1>
+    <form method="dialog" class="dialog-form" id="settings-form">
+      <label class="field-label">
+        Watched Directory (auto-scans new files live)
+        <div style="display:flex;gap:0.45rem;">
+          <input type="text" id="set-watch-dir" required style="flex:1;">
+          <button type="button" id="btn-browse-watch-dir">Browse...</button>
+        </div>
+      </label>
+      <label class="field-label">
+        ClamAV Binary Path (optional)
+        <input type="text" id="set-clamav-path" placeholder="C:\Program Files\ClamAV\clamscan.exe">
+      </label>
+      <label class="field-label">
+        VirusTotal API Key (stored in Windows Credential Manager)
+        <input type="password" id="set-vt-key" placeholder="Leave blank to keep existing key">
+      </label>
+      <span class="muted" id="set-vt-status"></span>
+      <label style="display:flex;align-items:center;gap:0.5rem;font-size:0.9rem;">
+        <input type="checkbox" id="set-vt-clear"> Clear saved VirusTotal API key
+      </label>
+      <label style="display:flex;align-items:center;gap:0.5rem;font-size:0.9rem;">
+        <input type="checkbox" id="set-autostart"> Start DownloadGuard automatically with Windows
+      </label>
+      <div class="dialog-actions">
+        <button type="submit" value="cancel" autofocus>Cancel</button>
+        <button type="submit" value="save" class="primary">Save Settings</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="dialog-vt-upload" aria-labelledby="vt-upload-title">
+    <h1 id="vt-upload-title">Confirm Third-Party File Upload</h1>
+    <p>This file's SHA-256 hash was <strong>not found</strong> on VirusTotal. Uploading submits the <strong>actual file contents</strong> to VirusTotal's public analysis platform.</p>
+    <p class="muted"><strong>Confidentiality warning:</strong> Never upload private, financial, legal, or confidential documents.</p>
+    <p id="vt-upload-filename" style="font-weight:600;"></p>
+    <form method="dialog">
+      <div class="dialog-actions">
+        <button type="submit" value="cancel" autofocus>Cancel</button>
+        <button type="submit" value="confirm" class="danger">I Understand — Upload File</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="dialog-confirm-action" aria-labelledby="confirm-action-title">
+    <h1 id="confirm-action-title">Confirm Action</h1>
+    <p id="confirm-action-body"></p>
+    <form method="dialog">
+      <div class="dialog-actions">
+        <button type="submit" value="cancel" autofocus>Cancel</button>
+        <button type="submit" value="confirm" class="danger" id="confirm-action-btn">Confirm</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div class="status-toast" id="status-toast" role="status" aria-live="polite"></div>
+
+  <script>
+    const state = {
+      scans: [],
+      selectedId: null,
+      paused: false,
+    };
+
+    function showStatus(msg) {
+      const el = document.getElementById('status-toast');
+      el.textContent = msg;
+      el.style.display = 'block';
+      clearTimeout(el._timer);
+      el._timer = setTimeout(() => { el.style.display = 'none'; }, 3600);
+    }
+
+    async function apiFetch(url, opts = {}) {
+      const resp = await fetch(url, {
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json', ...(opts.headers || {}) },
+        ...opts,
+      });
+      if (!resp.ok) {
+        const txt = await resp.text();
+        throw new Error(txt || ('HTTP ' + resp.status));
+      }
+      const ct = resp.headers.get('content-type') || '';
+      return ct.includes('application/json') ? resp.json() : resp.text();
+    }
+
+    function el(tag, props = {}, children = []) {
+      const node = document.createElement(tag);
+      for (const [k, v] of Object.entries(props)) {
+        if (k === 'text') node.textContent = v;
+        else if (k === 'className') node.className = v;
+        else if (k === 'onclick') node.addEventListener('click', v);
+        else node.setAttribute(k, v);
+      }
+      for (const child of children) {
+        if (typeof child === 'string') node.appendChild(document.createTextNode(child));
+        else if (child) node.appendChild(child);
+      }
+      return node;
+    }
+
+    function formatBytes(b) {
+      if (b < 1024) return b + ' B';
+      if (b < 1024 * 1024) return (b / 1024).toFixed(1) + ' KB';
+      return (b / (1024 * 1024)).toFixed(2) + ' MB';
+    }
+
+    function renderKpis() {
+      const counts = { Clean: 0, Suspicious: 0, Malicious: 0 };
+      for (const s of state.scans) {
+        if (counts[s.verdict] !== undefined) counts[s.verdict]++;
+      }
+      document.getElementById('kpi-total').textContent = String(state.scans.length);
+      document.getElementById('kpi-clean').textContent = String(counts.Clean);
+      document.getElementById('kpi-suspicious').textContent = String(counts.Suspicious);
+      document.getElementById('kpi-malicious').textContent = String(counts.Malicious);
+    }
+
+    function renderTable() {
+      const tbody = document.getElementById('scans-tbody');
+      tbody.replaceChildren();
+
+      for (const scan of state.scans) {
+        const badge = el('span', { className: 'badge badge-' + scan.verdict, text: scan.verdict });
+        const statusTag = scan.deleted ? ' (Deleted)' : (scan.quarantined ? ' (Quarantined)' : '');
+        const tr = el('tr', {
+          className: scan.id === state.selectedId ? 'selected' : '',
+          onclick: () => selectScan(scan.id),
+        }, [
+          el('th', { text: scan.file_name + statusTag, title: scan.file_path }),
+          el('td', { text: scan.file_type }),
+          el('td', {}, [badge]),
+          el('td', { text: scan.risk_score + '/100' }),
+          el('td', { text: new Date(scan.scanned_at).toLocaleString() }),
+        ]);
+        tbody.appendChild(tr);
+      }
+    }
+
+    function renderDetail() {
+      const panel = document.getElementById('detail-panel');
+      panel.replaceChildren();
+      const scan = state.scans.find(s => s.id === state.selectedId);
+      if (!scan) {
+        panel.appendChild(el('p', { className: 'muted', text: 'Select a scanned file to view its full report.' }));
+        return;
+      }
+
+      const title = el('h2', { text: scan.file_name });
+      const badge = el('span', { className: 'badge badge-' + scan.verdict, text: scan.verdict + ' (' + scan.risk_score + '/100)' });
+
+      const dl = el('dl', { className: 'meta-dl' }, [
+        el('dt', { text: 'Path' }), el('dd', { text: scan.file_path }),
+        el('dt', { text: 'Size' }), el('dd', { text: formatBytes(scan.file_size) }),
+        el('dt', { text: 'SHA-256' }), el('dd', { text: scan.sha256 }),
+        el('dt', { text: 'SHA-512' }), el('dd', { text: scan.sha512 || 'N/A' }),
+        el('dt', { text: 'Signature' }), el('dd', {
+          text: scan.signature_info ? (scan.signature_info.status + ' — ' + scan.signature_info.detail) : 'N/A'
+        }),
+      ]);
+
+      // Local & Permission-Gated Actions
+      const actions = el('div', { className: 'action-row' });
+      const btnClam = el('button', { type: 'button', text: 'Scan ClamAV (Local)', onclick: () => runClamAv(scan.id) });
+      const btnVtHash = el('button', { type: 'button', className: 'primary', text: 'Check VirusTotal (Hash Only)', onclick: () => runVtHash(scan.id) });
+      actions.appendChild(btnClam);
+      actions.appendChild(btnVtHash);
+
+      if (!scan.deleted && !scan.quarantined) {
+        actions.appendChild(el('button', { type: 'button', text: 'Quarantine', onclick: () => confirmQuarantine(scan) }));
+      } else if (scan.quarantined && !scan.deleted) {
+        actions.appendChild(el('button', { type: 'button', text: 'Restore (Verify SHA-256)', onclick: () => restoreScan(scan.id) }));
+      }
+      if (!scan.deleted) {
+        actions.appendChild(el('button', { type: 'button', className: 'danger', text: 'Delete File', onclick: () => confirmDelete(scan) }));
+      }
+
+      panel.appendChild(title);
+      panel.appendChild(badge);
+      panel.appendChild(el('p', { text: scan.summary }));
+      panel.appendChild(dl);
+      panel.appendChild(actions);
+
+      // ClamAV status box
+      if (scan.clamav) {
+        const cStatus = scan.clamav.status;
+        const cText = cStatus.kind === 'Infected'
+          ? ('INFECTED: ' + cStatus.detail)
+          : (cStatus.kind + (cStatus.detail ? ': ' + cStatus.detail : ''));
+        panel.appendChild(el('div', { className: 'section-box' }, [
+          el('h3', { text: 'ClamAV Result' }),
+          el('div', { text: cText }),
+        ]));
+      }
+
+      // VirusTotal + External Hash-Only Opt-In box
+      const vtChildren = [
+        el('h3', { text: 'Third-Party Hash Lookup (Permission-Gated)' }),
+        el('div', { className: 'muted', text: 'Only the SHA-256 digest is shared on check. Raw file bytes are never uploaded unless you confirm.' }),
+      ];
+
+      if (scan.virustotal) {
+        const vs = scan.virustotal.status;
+        if (vs.kind === 'Found') {
+          const st = vs.stats;
+          vtChildren.push(el('div', {
+            text: 'VirusTotal: ' + st.malicious + ' malicious, ' + st.suspicious + ' suspicious, ' + st.harmless + ' harmless, ' + st.undetected + ' undetected'
+          }));
+          vtChildren.push(el('a', {
+            className: 'btn-link',
+            href: vs.gui_url,
+            target: '_blank',
+            rel: 'noopener noreferrer',
+            text: 'Open VirusTotal Report'
+          }));
+        } else if (vs.kind === 'NotFound') {
+          vtChildren.push(el('div', { text: 'Hash not found on VirusTotal (404).' }));
+          vtChildren.push(el('button', {
+            type: 'button',
+            className: 'danger',
+            text: 'Upload File to VirusTotal...',
+            onclick: () => openVtUploadModal(scan)
+          }));
+        } else {
+          vtChildren.push(el('div', { text: 'VirusTotal Error: ' + (vs.message || 'Unknown') }));
+        }
+      }
+
+      // Additional opt-in hash-only external intelligence links
+      const extLinks = el('div', { className: 'action-row' }, [
+        el('a', {
+          className: 'btn-link',
+          href: 'https://bazaar.abuse.ch/sample/' + encodeURIComponent(scan.sha256) + '/',
+          target: '_blank',
+          rel: 'noopener noreferrer',
+          text: 'MalwareBazaar (Hash)'
+        }),
+        el('a', {
+          className: 'btn-link',
+          href: 'https://www.hybrid-analysis.com/search?query=' + encodeURIComponent(scan.sha256),
+          target: '_blank',
+          rel: 'noopener noreferrer',
+          text: 'Hybrid Analysis (Hash)'
+        })
+      ]);
+      vtChildren.push(extLinks);
+      panel.appendChild(el('div', { className: 'section-box' }, vtChildren));
+
+      // Findings list
+      const fBox = el('div', { className: 'section-box' }, [
+        el('h3', { text: 'Static Analysis Findings (' + scan.findings.length + ')' })
+      ]);
+      if (scan.findings.length === 0) {
+        fBox.appendChild(el('div', { className: 'muted', text: 'Zero suspicious structures or anomalies found.' }));
+      } else {
+        for (const f of scan.findings) {
+          fBox.appendChild(el('div', { className: 'finding-item finding-' + f.severity }, [
+            el('strong', { text: '[' + f.severity + '] ' + f.title }),
+            el('div', { className: 'muted', text: f.detail + ' (' + f.code + ')' }),
+          ]));
+        }
+      }
+      panel.appendChild(fBox);
+    }
+
+    async function loadScans() {
+      const verdict = document.getElementById('filter-verdict').value;
+      const q = document.getElementById('filter-search').value;
+      const params = new URLSearchParams({ verdict, q });
+      state.scans = await apiFetch('/api/scans?' + params.toString());
+      renderKpis();
+      renderTable();
+      renderDetail();
+    }
+
+    function selectScan(id) {
+      state.selectedId = id;
+      renderTable();
+      renderDetail();
+    }
+
+    async function runClamAv(id) {
+      showStatus('Running ClamAV locally...');
+      try {
+        const updated = await apiFetch('/api/scans/' + id + '/clamav', { method: 'POST' });
+        upsertScan(updated);
+        showStatus('ClamAV scan finished.');
+      } catch (e) {
+        showStatus('ClamAV failed: ' + e.message);
+      }
+    }
+
+    async function runVtHash(id) {
+      showStatus('Querying VirusTotal by SHA-256 hash...');
+      try {
+        const updated = await apiFetch('/api/scans/' + id + '/virustotal/hash', { method: 'POST' });
+        upsertScan(updated);
+        showStatus('VirusTotal hash check complete.');
+      } catch (e) {
+        showStatus('VirusTotal check failed: ' + e.message);
+      }
+    }
+
+    function openVtUploadModal(scan) {
+      const dlg = document.getElementById('dialog-vt-upload');
+      document.getElementById('vt-upload-filename').textContent = 'File: ' + scan.file_name + ' (' + scan.sha256 + ')';
+      dlg._scanId = scan.id;
+      dlg.showModal();
+    }
+
+    document.getElementById('dialog-vt-upload').addEventListener('close', async (ev) => {
+      const dlg = ev.target;
+      const rv = dlg.returnValue;
+      dlg.returnValue = '';
+      if (rv === 'confirm' && dlg._scanId) {
+        showStatus('Uploading file to VirusTotal...');
+        try {
+          const res = await apiFetch('/api/scans/' + dlg._scanId + '/virustotal/upload', {
+            method: 'POST',
+            body: JSON.stringify({ confirmed: true })
+          });
+          showStatus('Uploaded! Analysis ID: ' + res.analysis_id);
+        } catch (e) {
+          showStatus('Upload failed: ' + e.message);
+        }
+      }
+    });
+
+    function confirmQuarantine(scan) {
+      openConfirmDialog(
+        'Quarantine File?',
+        'Move "' + scan.file_name + '" to DownloadGuard quarantine and disarm its extension?',
+        async () => {
+          const updated = await apiFetch('/api/scans/' + scan.id + '/quarantine', { method: 'POST' });
+          upsertScan(updated);
+          showStatus('File quarantined safely.');
+        }
+      );
+    }
+
+    function confirmDelete(scan) {
+      openConfirmDialog(
+        'Permanently Delete File?',
+        'Delete "' + scan.file_name + '" from disk? This cannot be undone.',
+        async () => {
+          const updated = await apiFetch('/api/scans/' + scan.id + '/file', { method: 'DELETE' });
+          upsertScan(updated);
+          showStatus('File deleted.');
+        }
+      );
+    }
+
+    function openConfirmDialog(title, body, onConfirm) {
+      const dlg = document.getElementById('dialog-confirm-action');
+      document.getElementById('confirm-action-title').textContent = title;
+      document.getElementById('confirm-action-body').textContent = body;
+      dlg._onConfirm = onConfirm;
+      dlg.showModal();
+    }
+
+    document.getElementById('dialog-confirm-action').addEventListener('close', async (ev) => {
+      const dlg = ev.target;
+      const rv = dlg.returnValue;
+      dlg.returnValue = '';
+      if (rv === 'confirm' && dlg._onConfirm) {
+        try {
+          await dlg._onConfirm();
+        } catch (e) {
+          showStatus('Action failed: ' + e.message);
+        }
+      }
+      dlg._onConfirm = null;
+    });
+
+    async function restoreScan(id) {
+      try {
+        const updated = await apiFetch('/api/scans/' + id + '/restore', { method: 'POST' });
+        upsertScan(updated);
+        showStatus('File SHA-256 verified and restored.');
+      } catch (e) {
+        showStatus('Restore failed: ' + e.message);
+      }
+    }
+
+    function upsertScan(scan) {
+      const idx = state.scans.findIndex(s => s.id === scan.id);
+      if (idx >= 0) state.scans[idx] = scan;
+      else state.scans.unshift(scan);
+      renderKpis();
+      renderTable();
+      renderDetail();
+    }
+
+    // Settings dialog
+    document.getElementById('btn-open-settings').addEventListener('click', async () => {
+      const cfg = await apiFetch('/api/settings');
+      document.getElementById('set-watch-dir').value = cfg.watch_dir || '';
+      document.getElementById('set-clamav-path').value = cfg.clamav_path || '';
+      document.getElementById('set-autostart').checked = Boolean(cfg.autostart);
+      document.getElementById('set-vt-key').value = '';
+      document.getElementById('set-vt-clear').checked = false;
+      document.getElementById('set-vt-status').textContent = cfg.vt_key_configured
+        ? 'A VirusTotal API key is currently saved in Windows Credential Manager.'
+        : 'No VirusTotal API key configured yet.';
+      document.getElementById('dialog-settings').showModal();
+    });
+
+    document.getElementById('dialog-settings').addEventListener('close', async (ev) => {
+      const dlg = ev.target;
+      const rv = dlg.returnValue;
+      dlg.returnValue = '';
+      if (rv !== 'save') return;
+
+      const payload = {
+        watch_dir: document.getElementById('set-watch-dir').value.trim(),
+        clamav_path: document.getElementById('set-clamav-path').value.trim() || null,
+        autostart: document.getElementById('set-autostart').checked,
+        vt_api_key: document.getElementById('set-vt-key').value.trim() || null,
+        clear_vt_api_key: document.getElementById('set-vt-clear').checked,
+      };
+      try {
+        const res = await apiFetch('/api/settings', { method: 'POST', body: JSON.stringify(payload) });
+        state.paused = res.paused;
+        updatePauseButton();
+        showStatus('Settings saved.');
+      } catch (e) {
+        showStatus('Settings error: ' + e.message);
+      }
+    });
+
+    function updatePauseButton() {
+      document.getElementById('btn-pause').textContent = state.paused ? 'Resume Watcher' : 'Pause Watcher';
+    }
+
+    document.getElementById('btn-pause').addEventListener('click', async () => {
+      const res = await apiFetch('/api/settings', {
+        method: 'POST',
+        body: JSON.stringify({ paused: !state.paused })
+      });
+      state.paused = res.paused;
+      updatePauseButton();
+      showStatus(state.paused ? 'Watcher paused.' : 'Watcher active.');
+    });
+
+    document.getElementById('manual-scan-form').addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      const pathInput = document.getElementById('manual-file-path');
+      const filePath = pathInput.value.trim();
+      if (!filePath) return;
+      try {
+        const scan = await apiFetch('/api/scan-file', {
+          method: 'POST',
+          body: JSON.stringify({ path: filePath })
+        });
+        upsertScan(scan);
+        selectScan(scan.id);
+        pathInput.value = '';
+        showStatus('Scanned: ' + scan.file_name + ' (' + scan.verdict + ')');
+      } catch (e) {
+        showStatus('Scan error: ' + e.message);
+      }
+    });
+
+    async function pickFolderInto(inputEl) {
+      try {
+        const res = await apiFetch('/api/pick-folder', { method: 'POST', body: '{}' });
+        if (res.path) inputEl.value = res.path;
+      } catch (e) {
+        showStatus('Folder picker error: ' + e.message);
+      }
+    }
+
+    document.getElementById('btn-browse-scan-folder').addEventListener('click', () => {
+      pickFolderInto(document.getElementById('folder-scan-path'));
+    });
+
+    document.getElementById('btn-browse-watch-dir').addEventListener('click', () => {
+      pickFolderInto(document.getElementById('set-watch-dir'));
+    });
+
+    document.getElementById('folder-scan-form').addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      const input = document.getElementById('folder-scan-path');
+      const folderPath = input.value.trim();
+      if (!folderPath) return;
+      const recursive = document.getElementById('folder-scan-recursive').checked;
+      showStatus('Scanning folder locally...');
+      try {
+        const res = await apiFetch('/api/scan-folder', {
+          method: 'POST',
+          body: JSON.stringify({ path: folderPath, recursive })
+        });
+        await loadScans();
+        showStatus(
+          'Folder scan complete: ' + res.scanned + ' files (' +
+          res.clean + ' Clean, ' + res.suspicious + ' Suspicious, ' + res.malicious + ' Malicious)'
+        );
+      } catch (e) {
+        showStatus('Folder scan error: ' + e.message);
+      }
+    });
+
+    document.getElementById('filter-verdict').addEventListener('change', loadScans);
+    document.getElementById('filter-search').addEventListener('input', loadScans);
+
+    async function init() {
+      const urlParams = new URLSearchParams(window.location.search);
+      const deepScanId = Number(urlParams.get('scan'));
+      if (deepScanId > 0) state.selectedId = deepScanId;
+
+      const cfg = await apiFetch('/api/settings');
+      state.paused = Boolean(cfg.paused);
+      updatePauseButton();
+      await loadScans();
+
+      const sse = new EventSource('/api/events');
+      sse.onmessage = (ev) => {
+        try {
+          const msg = JSON.parse(ev.data);
+          if (msg.event === 'ScanCompleted' || msg.event === 'ScanUpdated') {
+            upsertScan(msg.data);
+          }
+        } catch (_) {}
+      };
+    }
+
+    init().catch(e => showStatus('Init failed: ' + e.message));
+  </script>
+</body>
+</html>
